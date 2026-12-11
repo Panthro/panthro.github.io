@@ -1,0 +1,278 @@
+---
+title: "ADRs and Specs: The Documents Your Coding Agent Actually Reads"
+description: "What architecture decision records and feature specs are, how we write and use them at Upgrid, and why they matter far more now that coding agents open most of our pull requests."
+date: "2026-12-11"
+draft: false
+tags: ["engineering-leadership"]
+related:
+  - ai-writes-the-code-review-is-the-bottleneck
+  - engineers-are-beginners-again
+  - building-the-company-brain-at-upgrid
+---
+
+import { DocAnatomy } from "../../components/articles/DocAnatomy";
+import { DocRouter } from "../../components/articles/DocRouter";
+
+For most of my career, the honest answer to "why is it built like this?" was a name. You asked the person who decided. If they had left the company, you read a Slack thread from two years ago, or a wiki page that described a version of the system nobody ran anymore, and then you guessed.
+
+That worked well enough when every change went through the head of someone who had been around for a while. It stops working when more than half of your pull requests come from branches opened by coding agents, which is where we are at Upgrid. An agent starts every session with no memory of the last one. It never sat in the meeting where we chose the billing model. It can't ask the person who left. It reads what's in the repository, and it does exactly what that text implies.
+
+So two kinds of document that most teams treat as optional paperwork, the architecture decision record and the feature spec, have become the most-read files in our codebase. This article explains what they are, how we write and use them, and why I think every team using agents needs them now.
+
+## What an ADR is
+
+An architecture decision record (ADR) is a short file that captures one decision: the context that forced it, what we decided, and what it costs us. Michael Nygard proposed the format in 2011, and the core of it hasn't changed. Each ADR is numbered, lives in the repository next to the code, and is never rewritten once it's accepted. If the decision changes, you add a dated amendment or write a new ADR that supersedes the old one, and both files point at each other.
+
+Our README for the folder says it in one line: write an ADR "when you would otherwise re-explain the same 'why' in review." In practice that means three kinds of decision:
+
+- **Hard to reverse.** A data model for invoices and credits, the way contracts are created, where a copy of a public register lives.
+- **Changes how the codebase is structured.** Which layer may talk to the database, what a client component may import.
+- **Loosens a guardrail.** Anything that relaxes a CI check, a lint rule, a coverage threshold or a hook. Tightening one needs no ADR. Loosening one always does.
+
+An ADR fits on one page. Context, Decision, Consequences, Amendments. The Decision section has one rule that matters more than all the others: it must be written so a reviewer can check a diff against it.
+
+## What a spec is
+
+A spec describes one feature before it's built. Ours has a fixed shape: the problem (who has it, what they do today, why it matters now), acceptance criteria in Given/When/Then form, a design section that names the domain package, the data changes, the surface and the feature flag, a test plan that is written before the code, and a list of open decisions with a recommendation for each.
+
+The difference between the two is lifetime. A spec describes behaviour, so it's mostly useful while the feature is being built and for a while after. An ADR describes a constraint, so it stays true until someone deliberately changes it. Feature behaviour goes in specs. Decisions go in ADRs. When a spec forces a real decision, its last section links the ADR it created.
+
+<DocAnatomy
+  client:visible={{ rootMargin: "400px" }}
+  title="ANATOMY · WHAT EACH SECTION IS FOR, THEN AND NOW"
+  beforeLabel="Before agents"
+  nowLabel="With agents"
+  docs={[
+    {
+      id: "adr",
+      label: "ADR",
+      file: "docs/adr/0014-webhooks-through-an-outbox.md",
+      meta: "Status: accepted · 1 page",
+      sections: [
+        {
+          id: "context",
+          heading: "Context",
+          body: "Webhooks were sent inside the request. A slow partner API timed out checkout twice last month.",
+          before: "Read once, by the reviewers of the PR that introduced it. A year later, nobody remembered why the outbox existed.",
+          now: "Read at the start of every agent session that touches webhooks. It's how the agent knows the outbox isn't accidental complexity it should simplify away.",
+        },
+        {
+          id: "decision",
+          heading: "Decision",
+          body: "Every outgoing webhook is written to an outbox table in the same transaction. A worker sends it.",
+          before: "A sentence people paraphrased from memory in review comments, usually slightly wrong.",
+          now: "A rule a reviewer, human or AI, checks the diff against. If a PR sends a webhook inline, the review cites this line.",
+        },
+        {
+          id: "consequences",
+          heading: "Consequences",
+          body: "Webhooks arrive seconds later. We accept that. Revisit if partners need synchronous calls.",
+          before: "Rarely read. The costs were discovered again by whoever hit them.",
+          now: "Tells the agent which trade-offs were already accepted, so it stops 'fixing' the delay, and which signal should reopen the decision.",
+        },
+        {
+          id: "amendments",
+          heading: "Amendments",
+          body: "2026-09-02: retries capped at 12. Approved in review.",
+          before: "Didn't exist. Decisions were edited in place, and the history went with the edit.",
+          now: "The decision stays stable and the changes stay visible. An agent can't quietly reinterpret what was agreed.",
+        },
+      ],
+    },
+    {
+      id: "spec",
+      label: "Spec",
+      file: "docs/specs/invoice-csv-export.md",
+      meta: "Status: in progress · Owner: an engineer",
+      sections: [
+        {
+          id: "problem",
+          heading: "Problem",
+          body: "Operators copy invoice data into spreadsheets by hand every month to reconcile payments.",
+          before: "The ticket description. Good enough, because the engineer who built it had sat in the call with the customer.",
+          now: "The only place the agent learns who the user is and why they care. Without it, the agent builds what the ticket title implies.",
+        },
+        {
+          id: "acceptance",
+          heading: "Acceptance criteria",
+          body: "Given an operator with 200 invoices, when they export May, then the file has 200 rows in their locale's number format.",
+          before: "Checked by hand at the end, if at all.",
+          now: "Turned straight into failing tests. Given/When/Then is close enough to a test that the agent writes the test first and builds until it passes.",
+        },
+        {
+          id: "design",
+          heading: "Design",
+          body: "Lives in the invoicing package. No new table. Read through the existing invoice repository.",
+          before: "Decided at the keyboard, by whoever picked up the ticket.",
+          now: "Where the human makes the structural choice. The agent fills in code inside a shape someone already agreed on.",
+        },
+        {
+          id: "open",
+          heading: "Open decisions",
+          body: "Include cancelled invoices? Recommendation: no, add a filter later if asked.",
+          before: "Resolved in Slack and lost.",
+          now: "Forces the questions an agent would otherwise answer silently with a guess. Each one gets a recommendation and an owner.",
+        },
+        {
+          id: "built",
+          heading: "As built",
+          body: "Cancelled invoices are excluded. The file uses semicolons for the German locale.",
+          before: "Didn't exist. The doc drifted from the code the day the PR merged.",
+          now: "Updated in the PR that ships the feature. Where the build differs from the plan, this section wins, so the next agent reads the truth.",
+        },
+      ],
+    },
+    {
+      id: "rules",
+      label: "Agent rules",
+      file: "CLAUDE.md",
+      meta: "About 50 lines · links out to ADRs",
+      sections: [
+        {
+          id: "hard-rules",
+          heading: "Hard rules",
+          body: "Migrations first. Test first for behaviour changes. Loosening a guardrail needs an ADR.",
+          before: "Lived in the heads of senior engineers and in onboarding calls.",
+          now: "Loaded into every agent session. Short on purpose, because every line costs context, and each rule links to the ADR that explains it.",
+        },
+        {
+          id: "where",
+          heading: "Where to look",
+          body: "Data access: the layered data access doc. Public API: the API rules. Decisions: docs/adr/.",
+          before: "A wiki index nobody maintained.",
+          now: "A map. The agent reads the one decision it needs when it needs it, instead of carrying all of them all the time.",
+        },
+      ],
+    },
+  ]}
+  caption="Sample files, simplified. Pick a section to see what it did for a reader before agents and what it does now."
+/>
+
+## How we use them at Upgrid
+
+We started the ADR folder in October. Four older decisions that already lived in architecture docs were indexed in it on day one. In the two months since, we've written close to 50 ADRs and 27 specs. That sounds like a lot of writing for a small team. Most of it wasn't typed by a human.
+
+The loop looks like this. A human decides what the feature is for and which constraints matter. An agent drafts the spec from the ticket, the code and the existing ADRs, including a section on what the code does today, with file references. A human reads it, answers the open decisions and changes what's wrong. Then an agent builds from it, writing the tests from the acceptance criteria first. In the pull request that ships the feature, the spec gets an "As built" section that records where reality differed from the plan.
+
+ADRs follow the same pattern. When an agent's change would loosen a check, a project skill copies the template, takes the next number and adds a row to the index. The human's job is the decision and the consequences. The agent's job is the paperwork, plus one rule from that skill I'd recommend to anyone: before shipping an ADR or a spec, grep every function, flag and status it names and reconcile each one with the code. Docs that state planned work in the present tense are how agents learn things that aren't true.
+
+Three things make the documents part of the work.
+
+**Review checks against them.** The AI reviewer in our CI cites ADRs by number when a diff breaks one. A PR that loosens a guardrail without adding or amending an ADR is blocked. A feature PR without a spec gets a suggestion, never a block, because some features are small enough that the ticket is the spec.
+
+**CI checks the folder itself.** A script fails the build if ADR numbers aren't unique and contiguous or if a file is missing from the index. It's a tiny check, and it means the index is always complete, which matters when the index is how agents find things.
+
+**They're linked from the one file every agent reads.** Our root instruction file for agents is about 50 lines. It states the hard rules and points to the ADR behind each one. Of our last 400 merged pull requests, roughly one in four cites an ADR in its description.
+
+## Why they matter more now
+
+Before agents, a missing ADR cost you a bit of time. Someone new asked a question, a senior answered it, and the knowledge moved one more head along. The system was slow and lossy, but the people making changes were the same people who carried the context.
+
+That link is gone. Here's what changed, in the order I noticed it at Upgrid.
+
+**The reader changed.** A human engineer reads a design doc once, maybe twice. An agent reads the relevant ADR every time it works in that area, which can be dozens of times a week. A document read that often is worth far more effort than one read twice.
+
+**Agents follow text literally.** A senior engineer who reads an outdated wiki page knows it's outdated. An agent doesn't. It treats the repository as the truth, so a stale doc does real damage: the agent faithfully implements a decision you reversed six months ago. That's why amendments and "As built" sections matter as much as the original text.
+
+**Agents decide silently.** Give an agent an ambiguous ticket and it won't come back with a question. It will make a reasonable choice, write good code around it and open a clean PR. Every gap in a spec becomes a decision nobody made on purpose. The open decisions section exists to catch those before the code does.
+
+**Agents simplify what they don't understand.** Some of the most valuable code in any system looks like unnecessary complexity: the outbox, the second check, the slower path. Without the context section of an ADR, an agent sees an opportunity to clean up. With it, the agent sees a decision.
+
+**Review needs something to review against.** When agents write most of the code, review becomes the bottleneck, as I wrote in [AI Writes the Code. Review Is Now the Bottleneck.](/articles/ai-writes-the-code-review-is-the-bottleneck/) A reviewer, human or AI, can only say "this breaks our design" if the design is written down. An ADR turns a judgement call into a check.
+
+**Writing is where the thinking happens.** This is the risk in the other direction. If agents write the documents too, it's easy to end up with confident specs that nobody thought through. Amazon's six-pager culture is reportedly struggling with exactly this. Our split is deliberate: the agent drafts and fills in, and a human owns the problem statement, the decision and the consequences. If you can't defend those three sections in your own words, the document isn't done, however polished it looks.
+
+## Which document does a change need?
+
+The question I get most when teams start is where the line is. Not every change needs a document, and a folder full of trivial ADRs gets ignored the same way a wiki does.
+
+<DocRouter
+  client:visible={{ rootMargin: "400px" }}
+  title="WHICH DOCUMENT DOES THIS CHANGE NEED?"
+  outcomes={[
+    { id: "adr", label: "ADR", hint: "a decision", tone: "lime" },
+    { id: "spec", label: "Spec", hint: "a feature", tone: "amber" },
+    { id: "rule", label: "Agent rule", hint: "a habit", tone: "zinc" },
+    { id: "none", label: "Nothing", hint: "the PR is enough", tone: "zinc" },
+  ]}
+  cases={[
+    {
+      id: "relax-coverage",
+      change: "Lower the test coverage threshold for a legacy package",
+      outcome: "adr",
+      why: "It loosens a guardrail. Even when the reason is obviously good, write it down, so the next agent can't loosen it a little further using the same argument.",
+    },
+    {
+      id: "new-feature",
+      change: "Let operators export invoices as CSV",
+      outcome: "spec",
+      why: "It's behaviour a user will see. The spec carries the problem, the acceptance criteria the tests come from, and the open questions an agent would otherwise guess.",
+    },
+    {
+      id: "data-model",
+      change: "Store refunds as negative invoices instead of in their own table",
+      outcome: "adr",
+      why: "It's hard to reverse and every future billing change depends on it. The feature that needs it gets a spec too, and the spec links the ADR.",
+    },
+    {
+      id: "formatter",
+      change: "Agents keep reformatting files with the wrong tool",
+      outcome: "rule",
+      why: "Nothing was decided. It's a habit to correct, so it's one line in the agent instructions, or better, a hook that runs the right formatter automatically.",
+    },
+    {
+      id: "rename",
+      change: "Rename a helper and update its 12 call sites",
+      outcome: "nothing",
+      why: "No decision, no new behaviour. The PR description and the diff explain it completely.",
+    },
+    {
+      id: "vendor",
+      change: "Replace a hosted search service with Postgres full-text search",
+      outcome: "adr",
+      why: "It changes a vendor boundary and is expensive to undo. The ADR also says which code may call search, so review can enforce it.",
+    },
+    {
+      id: "bugfix",
+      change: "Fix rounding on invoice totals",
+      outcome: "nothing",
+      why: "A regression test plus the PR description is enough. If the fix changes how totals are calculated for everyone, it's a decision, and it becomes an ADR.",
+    },
+  ]}
+  caption="Rules of thumb from how we split the work at Upgrid. A spec that forces a real decision links the ADR it created."
+/>
+
+## How to start
+
+If your team has no ADRs today, don't start by documenting the past. Start with the next decision.
+
+1. **Create the folder and a template.** `docs/adr/` with Context, Decision, Consequences, Amendments. `docs/specs/` with Problem, Acceptance criteria, Design, Test plan, Open decisions. Keep both short enough that people will fill them in.
+2. **Write the next ADR when a review argument repeats.** The second time you explain the same "why" in a review comment, it's an ADR.
+3. **Index old decisions where they already live.** Don't rewrite them. Link them from the index so agents can find them.
+4. **Link ADRs from your agent instruction file.** One line per hard rule, each pointing to the ADR behind it. Keep the file small.
+5. **Make review check against them.** Give your reviewer, human or AI, the rule that loosening a guardrail without an ADR is a block.
+6. **Add "As built" to every spec.** Updated in the PR that ships. This one habit does more against stale docs than any wiki cleanup.
+
+None of this is new. Good teams have written decision records for years. What changed is who reads them. A document used to be a favour to the next person who joined. Now it's an instruction to the next agent that opens a branch, and we open many of those every day.
+
+## Questions
+
+### What is an architecture decision record (ADR)?
+
+An ADR is a short, numbered file in the repository that records one significant technical decision: the context that forced it, what was decided, and the consequences the team accepts. Accepted ADRs are never rewritten. Changes are added as dated amendments or as a new ADR that supersedes the old one.
+
+### What's the difference between an ADR and a spec?
+
+A spec describes a feature: the problem, acceptance criteria, design and test plan. It's most useful while the feature is being built. An ADR describes a decision or constraint that stays true until someone deliberately changes it. A feature spec often links the ADR it created when it forced a real decision.
+
+### When should you write an ADR?
+
+When a decision is hard to reverse, changes how the codebase is structured, or loosens a guardrail such as a CI check, lint rule or coverage threshold. A good signal is repetition: if you've explained the same "why" in review twice, write it down.
+
+### Why do ADRs and specs matter more with AI coding agents?
+
+Agents start every session with no memory and only know what's in the repository. They follow text literally, fill gaps with silent guesses, and simplify code they don't understand. ADRs give them the reasons behind the design, specs give them the intent and acceptance criteria, and both give reviewers something to check a diff against.
+
+### Should AI write your ADRs and specs?
+
+AI is good at drafting them: finding the relevant code, filling templates, keeping indexes and checking that every name in the doc exists. A human should own the problem statement, the decision and the consequences. If nobody on the team can defend those in their own words, the document only looks finished.

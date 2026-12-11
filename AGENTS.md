@@ -221,6 +221,8 @@ Reuse when they genuinely fit. All live in `src/components/articles/`:
 | `GateStack` | A PR passing down a stack of merge gates; scenario tabs show which layer blocks or hands off to a human (island: `client:visible`) |
 | `AbstractionLadder` | The same small program shown at each level of abstraction; rungs below the selected one are marked hidden, with what each level hides and when you have to go down (island: `client:visible`) |
 | `SkillShift` | Level tabs; paired before/now bars per skill with direction arrows and a note, sorted by growth (island: `client:visible`) |
+| `DocAnatomy` | Tabs per document type; a sample file whose sections can be selected, each with what a reader did with it before and does with it now (island: `client:visible`) |
+| `DocRouter` | Pick a change from a list; the document it needs lights up in a row of document types, with the reason (island: `client:visible`) |
 
 Interactive islands must SSR a complete end state (works without JS), honour `prefers-reduced-motion`, and set `suppressHydrationWarning` on an `.article-reveal` root (Head.astro adds `.show` before hydration).
 
