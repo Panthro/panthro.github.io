@@ -223,6 +223,9 @@ Reuse when they genuinely fit. All live in `src/components/articles/`:
 | `SkillShift` | Level tabs; paired before/now bars per skill with direction arrows and a note, sorted by growth (island: `client:visible`) |
 | `DocAnatomy` | Tabs per document type; a sample file whose sections can be selected, each with what a reader did with it before and does with it now (island: `client:visible`) |
 | `DocRouter` | Pick a change from a list; the document it needs lights up in a row of document types, with the reason (island: `client:visible`) |
+| `LayerRings` | Toggle between architecture models drawn as nested rings; select a ring to see its files, rule and what a coding agent experiences there (island: `client:visible`) |
+| `AgentTrace` | Pick a task and a codebase shape, then step through what a coding agent searches, reads, writes, reuses or duplicates, with running counts and a verdict (island: `client:visible`) |
+| `RatchetChart` | Single-series SVG line over time with dashed labelled markers, hover/focus tooltip and a screen-reader table (island: `client:visible`) |
 
 Interactive islands must SSR a complete end state (works without JS), honour `prefers-reduced-motion`, and set `suppressHydrationWarning` on an `.article-reveal` root (Head.astro adds `.show` before hydration).
 

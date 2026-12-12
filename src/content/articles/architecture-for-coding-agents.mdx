@@ -1,0 +1,346 @@
+---
+title: "The Architecture That Works When Agents Write the Code"
+description: "Why full clean architecture feels like dead weight once coding agents write most of the code, why agents keep duplicating logic, and the shape we use at Upgrid instead: pure domain functions, use cases, thin repositories, and a ratchet that lets agents migrate the codebase one change at a time."
+date: "2026-12-12"
+draft: false
+tags: ["engineering-leadership"]
+related:
+  - adrs-and-specs-for-ai-agents
+  - ai-writes-the-code-review-is-the-bottleneck
+  - i-hardly-debug-anymore-tdd
+---
+
+import { LayerRings } from "../../components/articles/LayerRings";
+import { AgentTrace } from "../../components/articles/AgentTrace";
+import { RatchetChart } from "../../components/articles/RatchetChart";
+
+When I still wrote most of my code myself, I became a big fan of clean architecture. I rarely went all the way to ports and adapters, but every codebase I led had use cases, repositories, and a domain layer that didn't know a database existed. It made large systems feel calm. You knew where a rule lived before you opened the editor.
+
+At Upgrid, coding agents now open more than half of our pull requests, and that same structure started to feel heavy. Every new operation meant an interface, an implementation, an input type, an output type and a mapper, before a single line of behaviour. I was paying for readability, and the main reader was no longer a person.
+
+Agents do have a weakness, though, and it pushed me back toward structure from a different direction. An agent doesn't know your codebase. It solves the problem where it finds it. If a function that already does the job lives somewhere it didn't look, it writes a second one. Do that for a few months and you have three definitions of "overdue invoice", each a little different.
+
+So the question changed. It used to be "what structure helps a team of humans reason about this system?" Now it's "what structure lets an agent find the one right place, change it safely, and prove it worked?" This article is about the answer we arrived at, and how we got agents to migrate the codebase toward it on their own.
+
+## What clean architecture was buying
+
+The classic picture is a set of rings. Entities in the middle, then use case interactors, then interface adapters (controllers, presenters, gateways, mappers), then frameworks and drivers on the outside. Dependencies only point inward. The domain never imports the database. The database talks to the domain through an interface the domain defines.
+
+For a human team, this bought real things. You could test business rules without a database. You could replace a framework without rewriting the core. New engineers learned one map and could find their way around every feature. And because people remember, the indirection cost was paid once: after a week, you knew which class implemented which interface without looking.
+
+Switch between the two models below and select each ring to see what lives there and what it feels like to an agent.
+
+<LayerRings
+  client:visible={{ rootMargin: "400px" }}
+  title="TWO SHAPES FOR THE SAME SYSTEM"
+  models={[
+    {
+      id: "clean",
+      label: "Clean architecture, as I used to build it",
+      summary: "Entities in the middle, adapters around them, everything outside reached through interfaces the domain owns.",
+      tone: "amber",
+      layers: [
+        {
+          id: "entities",
+          label: "Entities",
+          files: ["Invoice.ts", "Member.ts"],
+          holds: "Business objects and their invariants, usually as classes with methods.",
+          rule: "Depend on nothing.",
+          agent: "Clear in principle. In practice behaviour is split between entity methods and interactors, so every session decides again where a new rule goes, and it doesn't always decide the way the last one did.",
+        },
+        {
+          id: "interactors",
+          label: "Use case interactors",
+          files: ["CreateInvoiceInteractor.ts", "CreateInvoiceInput.ts", "CreateInvoiceOutput.ts"],
+          holds: "Application rules, one class per operation, with input and output types.",
+          rule: "Reach the outside world only through ports (interfaces).",
+          agent: "Three files per operation before any logic. Much of what the agent edits here is boilerplate it has to keep in sync.",
+        },
+        {
+          id: "adapters",
+          label: "Interface adapters",
+          files: ["InvoiceRepository.ts", "PgInvoiceRepository.ts", "InvoiceMapper.ts", "InvoicePresenter.ts"],
+          holds: "Controllers, presenters, gateways and the mappers between domain objects and rows.",
+          rule: "Translate between the domain and whatever sits outside it.",
+          agent: "A text search for a behaviour lands on an interface. Finding the code that runs means following the dependency wiring. Mappers are where a new field quietly gets lost.",
+        },
+        {
+          id: "frameworks",
+          label: "Frameworks and drivers",
+          files: ["routes.ts", "orm.config.ts", "container.ts"],
+          holds: "The web framework, the database driver and the dependency container.",
+          rule: "Details. Replaceable without touching the inner rings.",
+          agent: "The swap this ring protects against rarely happens. The agent pays for the indirection on every task.",
+        },
+      ],
+    },
+    {
+      id: "upgrid",
+      label: "What we use at Upgrid now",
+      summary: "Plain functions in the middle, one file per business operation around them, thin repositories, and edges that only orchestrate. Organised by domain package, with the role in every file name.",
+      tone: "lime",
+      layers: [
+        {
+          id: "pure",
+          label: "Pure domain functions",
+          files: ["invoice-overdue.ts", "billing-period-savings.ts", "build-invoice-lines.ts"],
+          holds: "Calculations, rules and derived values as plain functions: data in, data out.",
+          rule: "No database, no network, no hidden clock. The current time is a parameter. Each derived value is defined once.",
+          agent: "The safest place to work. The agent imports the function to reuse it and runs its unit tests in seconds, with nothing to set up.",
+        },
+        {
+          id: "use-cases",
+          label: "Use cases",
+          files: ["issue-invoices.use-case.ts", "activate-contract.use-case.ts"],
+          holds: "One business operation each: load, check, call the domain functions, write, then side effects.",
+          rule: "The only place a transaction may open. Checks run inside it. Emails and notifications run after commit.",
+          agent: "The file name says which operation it is. The project rules for use cases load automatically as soon as the agent opens one.",
+        },
+        {
+          id: "repos",
+          label: "Repositories",
+          files: ["invoices.repo.ts", "contracts.repo.ts"],
+          holds: "Queries for the tables one domain package owns.",
+          rule: "Take the caller's transaction as a parameter and never open one. Never touch another package's tables.",
+          agent: "No interface in front. Go-to-definition and a text search land on the same file.",
+        },
+        {
+          id: "edges",
+          label: "Edges",
+          files: ["*.action.ts", "route.ts", "mcp/tools/*.ts"],
+          holds: "Server actions, API routes and MCP tools: validation, auth and response shape.",
+          rule: "Orchestrate only. Read through a service, write through a use case, never query directly.",
+          agent: "Thin and boring on purpose. When the web app, the public API and the MCP tools call the same use case, they get the same behaviour, side effects included.",
+        },
+      ],
+    },
+  ]}
+  caption="File names in the second model are simplified examples of the naming convention, not a listing of the repository."
+/>
+
+The second model keeps the idea I loved most: the core of the system doesn't know about the database. It drops the parts that only paid off for long-lived human memory. There are no ports, no use case classes, no entity classes and no mappers. Our architecture rules say so explicitly, in a list of rejected options, so an agent that has read about clean architecture somewhere doesn't helpfully add them back.
+
+## How an agent reads a codebase
+
+A human who has worked on a system for a year navigates by memory. They know the savings figure is calculated in the billing module because they were in the meeting where someone broke it. An agent has none of that. Every session starts cold. It finds code the way a new hire would on their first morning, by searching file names and text, then reading what it found.
+
+That changes what good structure means. For an agent, a codebase works when three things are true:
+
+1. **There is one obvious place for each thing, and its name says so.** A search for "overdue" should land on the definition of overdue, not on an interface, a mapper and four inline copies.
+2. **The place can be trusted.** If the function exists, it's the only one, and the rules say callers must use it.
+3. **The change can be verified cheaply.** The agent can run a test that proves the rule works without starting a database.
+
+Indirection fails the first test. Unstructured code fails the second. Here is the same task in three codebase shapes. Pick a task and a shape, then step through what the agent does.
+
+<AgentTrace
+  client:visible={{ rootMargin: "400px" }}
+  title="ONE TASK, THREE CODEBASES"
+  models={[
+    { id: "clean", label: "Full clean architecture" },
+    { id: "loose", label: "Code where it's needed" },
+    { id: "packages", label: "Domain packages" },
+  ]}
+  tasks={[
+    {
+      id: "late-fee",
+      label: "Add a late fee to overdue invoices",
+      runs: {
+        clean: {
+          tone: "amber",
+          outcome: "Correct, but seven files changed for one rule, and much of the context went to following indirection. The reviewer has to read through the ceremony to find the behaviour.",
+          steps: [
+            { kind: "search", target: "\"late fee\" | \"overdue\"", note: "One hit: an isOverdue() method on the Invoice entity." },
+            { kind: "read", target: "domain/invoice/Invoice.ts", note: "The fee could go here or in an interactor. Picks the interactor." },
+            { kind: "read", target: "application/ports/InvoiceRepository.ts", note: "An interface. The real query is somewhere else." },
+            { kind: "search", target: "\"implements InvoiceRepository\"", note: "Finds the adapter and the container binding." },
+            { kind: "read", target: "infrastructure/PgInvoiceRepository.ts", note: "Needs a new column, so the mapper changes too." },
+            { kind: "write", target: "Invoice.ts, InvoiceRepository.ts, PgInvoiceRepository.ts, InvoiceMapper.ts", note: "New field threaded through every layer." },
+            { kind: "write", target: "ApplyLateFeesInteractor.ts, ApplyLateFeesInput.ts, ApplyLateFeesOutput.ts", note: "A new operation means three new files." },
+          ],
+        },
+        loose: {
+          tone: "amber",
+          outcome: "It works today. There are now two definitions of overdue, and the next change will update only one of them.",
+          steps: [
+            { kind: "search", target: "\"overdue\"", note: "Hits in a cron route, a page and an email template." },
+            { kind: "read", target: "app/api/cron/reminders/route.ts", note: "Overdue logic is inline in the reminder job, mixed with the queries." },
+            { kind: "read", target: "app/invoices/[id]/page.tsx", note: "This page computes the invoice total itself." },
+            { kind: "duplicate", target: "lib/late-fee.ts", note: "Writing a fresh overdue check is easier than extracting the one in the cron route." },
+            { kind: "write", target: "app/api/cron/reminders/route.ts", note: "Adds the fee line next to the reminder query." },
+          ],
+        },
+        packages: {
+          tone: "lime",
+          outcome: "Two files changed. One definition of overdue, reused. The behaviour sits in a file whose name says what it does, with a unit test that runs in milliseconds.",
+          steps: [
+            { kind: "search", target: "packages/billing/src/*overdue*", note: "One file: invoice-overdue.ts." },
+            { kind: "read", target: "packages/billing/src/invoice-overdue.ts", note: "Pure function isOverdue(invoice, now). Exactly what it needs." },
+            { kind: "reuse", target: "isOverdue()", note: "Imported as is." },
+            { kind: "write", target: "packages/billing/src/late-fee.ts", note: "New pure function lateFee(invoice, policy, now), tested with no database." },
+            { kind: "read", target: "packages/billing/src/send-payment-reminders.use-case.ts", note: "The one operation that already handles overdue invoices." },
+            { kind: "write", target: "packages/billing/src/send-payment-reminders.use-case.ts", note: "Adds the fee line in the same transaction. The email still goes out after commit." },
+          ],
+        },
+      },
+    },
+    {
+      id: "savings",
+      label: "Show a member's savings on their dashboard",
+      runs: {
+        clean: {
+          tone: "amber",
+          outcome: "Found it, eventually. Four reads to locate one calculation, plus a trip through the dependency container to be sure which implementation runs.",
+          steps: [
+            { kind: "search", target: "\"savings\"", note: "Hits a SavingsCalculator port and two implementations." },
+            { kind: "read", target: "domain/ports/SavingsCalculator.ts", note: "Interface only." },
+            { kind: "read", target: "infrastructure/container.ts", note: "The container decides which implementation runs where." },
+            { kind: "read", target: "domain/services/TariffSavingsCalculator.ts", note: "The real formula." },
+            { kind: "reuse", target: "SavingsCalculator", note: "Injected into the presenter." },
+            { kind: "write", target: "DashboardPresenter.ts, DashboardViewModel.ts", note: "Two more types to carry one number." },
+          ],
+        },
+        loose: {
+          tone: "amber",
+          outcome: "The dashboard and the monthly email now disagree by the tax amount. Nobody will notice until a member does.",
+          steps: [
+            { kind: "search", target: "\"savings\"", note: "Four hits: an email template, an admin report, a SQL view, a chart." },
+            { kind: "read", target: "emails/monthly-summary.tsx", note: "Savings computed inline in the template." },
+            { kind: "duplicate", target: "app/dashboard/savings.ts", note: "Copies the email's formula and misses the tax adjustment the report applies." },
+            { kind: "write", target: "app/dashboard/page.tsx", note: "Renders the new number." },
+          ],
+        },
+        packages: {
+          tone: "lime",
+          outcome: "One formula, used by the email, the dashboard and the API. The agent found it by file name in one search.",
+          steps: [
+            { kind: "search", target: "packages/billing/src/*savings*", note: "One file: billing-period-savings.ts." },
+            { kind: "read", target: "packages/billing/src/billing-period-savings.ts", note: "Pure function. The rules say derived values are defined once and callers never re-derive them." },
+            { kind: "reuse", target: "billingPeriodSavings()", note: "Imported as is." },
+            { kind: "read", target: "packages/billing/src/member-dashboard.service.ts", note: "The read service already loads the period lines." },
+            { kind: "write", target: "packages/billing/src/member-dashboard.service.ts", note: "Returns the figure. The page only renders it." },
+          ],
+        },
+      },
+    },
+  ]}
+  caption="Illustrative traces built from patterns we see in agent pull requests. File names are simplified."
+/>
+
+The middle option is the one that worries me most, because it's what an agent produces by default when nothing stops it. It's fast, the tests pass, and the damage only shows up months later when two numbers that should match don't.
+
+## The shape we use at Upgrid
+
+We wrote the decision down in June, and the reasoning in that document is explicitly about agents. The old way of making a multi-table change safe was a database function, and for an agent a database function is expensive: write a migration, write a database test, reset the database, run it, repeat. Faced with that cost, agents (and people) took the shortcut of two separate writes with no transaction, which is exactly how we ended up with half-written records. The goal we wrote down was to make the correct path as cheap as the lazy one.
+
+The result has four rings and a few rules that matter more than the rings.
+
+**Pure domain functions in the middle.** Anything that calculates, derives or decides is a plain function in the domain package: an invoice line, a savings figure, whether a period is complete, how a referral discount applies. No database, no network, and no reading the clock: the current time is passed in. These are the files I'm happiest to let an agent change, because a unit test proves them in milliseconds. Across our domain packages there are now roughly 570 source files with no database or network access at all.
+
+```ts
+// packages/billing/src/invoice-overdue.ts (simplified)
+export function isOverdue(invoice: InvoiceDue, now: Date): boolean {
+  if (invoice.status !== "issued") return false;
+  return invoice.dueDate.getTime() < startOfZurichDay(now).getTime();
+}
+```
+
+**Use cases for behaviour.** Each business operation gets one file, named after the operation: `activate-contract.use-case.ts`, `issue-invoices.use-case.ts`. A use case loads what it needs, runs its checks, calls the pure functions, writes, and then triggers side effects like emails after the transaction commits. It's the only kind of file allowed to open a transaction, and it receives everything it depends on as parameters: the user's verified identity, the transaction, the time. It reads top to bottom like a script. We have a little over 400 of them.
+
+**Thin repositories.** A repository owns the queries for a cluster of tables that belongs to one domain package. Its write methods take the caller's transaction as their first parameter, so they can't write outside one, and several repositories from different packages can join the same transaction. There's no interface in front of them. If an agent wants to know what a query does, it opens the file.
+
+**Edges that only orchestrate.** Server actions, API routes and the MCP tools our internal agents use all validate input, check access and call a use case. They never query the database. Because the side effects live in the use case, every surface gets them. Our use case rules even tell the agent: when you change a write, search the API routes and MCP tools for the same entity.
+
+Around those rings, three conventions do most of the work for agents:
+
+- **Organise by domain, then by role.** Billing code lives in the billing package. Inside it, the suffix says the role: `.use-case.ts`, `.repo.ts`, `.service.ts`, or nothing for a pure function. An agent asked to change invoicing searches one folder and can tell what each file is from its name.
+- **Rules attach to file names.** Our agent rules are scoped by path. Opening any `*.use-case.ts` loads the use case rules; opening a `*.repo.ts` loads the repository rules. The agent doesn't need to remember to read them, and the rules stay short because each one only covers its own layer.
+- **Ownership is enforced.** A package may only query its own tables. If billing needs to know whether a contract is live, it calls the contracts package. A CI check fails any new query against another package's tables and names the package that owns it.
+
+That ownership rule is what finally stopped the duplication. We once found that live contracts were created by three different code paths: the sign-up flow, an operator wizard and a bulk import. They had drifted. One skipped a check, one never set a field, each had its own defaults. Every bug fix landed on one path, so the next bug came from a path nobody had touched. The fix was a decision that one function in the contracts package is the only code allowed to insert a contract. Callers build a draft and hand it over. A new rule for contracts now gets added once and covers every path, and a reviewer, human or agent, can reject any other insert on sight.
+
+## How agents migrate the codebase for us
+
+None of this was true of the whole codebase when we decided it. There were hundreds of pages and actions querying tables directly, and more than 160 database functions, many of them holding business rules. A big rewrite would have stopped product work for months, and I don't trust a rewrite by any author, human or agent, that size.
+
+So we used a strangler, with two rules that agents follow well because they're mechanical:
+
+- **Touch it, migrate it.** When a change edits a file that still uses the old pattern, the same pull request moves the code it touches into the right package. Only what it touches. The rules say in bold: never mass-migrate.
+- **The baseline only shrinks.** A CI check counts every remaining old-style call site and compares it to a committed baseline. New violations fail the build. When a pull request removes some, it lowers the baseline in the same commit. Raising it needs a written decision, and our AI reviewer blocks a pull request that loosens a guardrail without one.
+
+Here is that baseline over the last six months.
+
+<RatchetChart
+  client:visible={{ rootMargin: "400px" }}
+  title="GRANDFATHERED DATA-ACCESS VIOLATIONS IN THE UPGRID CODEBASE"
+  unit="violations"
+  points={[
+    { date: "2026-06-28", value: 1155 },
+    { date: "2026-07-12", value: 1137 },
+    { date: "2026-07-23", value: 1054 },
+    { date: "2026-08-07", value: 1047 },
+    { date: "2026-08-17", value: 1036 },
+    { date: "2026-09-04", value: 1025 },
+    { date: "2026-09-16", value: 1002 },
+    { date: "2026-10-02", value: 987 },
+    { date: "2026-10-09", value: 985 },
+    { date: "2026-10-18", value: 2545 },
+    { date: "2026-10-23", value: 2428 },
+    { date: "2026-11-01", value: 1806 },
+    { date: "2026-11-06", value: 1469 },
+    { date: "2026-11-13", value: 1413 },
+    { date: "2026-11-20", value: 1537 },
+    { date: "2026-11-27", value: 1520 },
+    { date: "2026-12-04", value: 1500 },
+    { date: "2026-12-11", value: 1221 },
+  ]}
+  markers={[
+    { date: "2026-10-17", label: "reads counted too" },
+    { date: "2026-11-20", label: "cross-package rule" },
+  ]}
+  caption="Weekly value of the committed baseline file. One call site can count under more than one rule. The two jumps are the moments we tightened the definition of a violation."
+/>
+
+The first four months are the strangler working slowly: about 15% down, one touched file at a time. In October we tightened the rule so that old-style reads counted as well as writes, and the count more than doubled overnight. That's the part I like about a ratchet: you can raise the bar whenever you're ready, record everything that falls below it, and let the work happen in normal pull requests. Eight weeks later the baseline is less than half of that peak, and 247 commits have changed it since June. Most of that migration happened as a side effect of feature work. Nobody planned a sprint for it.
+
+Agents turned out to be very good at this kind of work. A strangler used to die because the boring part, moving one more query into one more repository while you were busy with a feature, was easy to skip. An agent doesn't get bored and doesn't skip a step the rules state clearly. The ratchet tells it exactly where the old pattern is, the rules tell it the new pattern, and the test suite tells it whether the move broke anything.
+
+## What still needs a human
+
+The shape makes agents better. It doesn't make them architects.
+
+Agents are good at following a pattern that exists. They're weak at noticing that a pattern is wrong. Deciding that contracts need a single creation path, or that a domain package should own a new cluster of tables, or that a transaction is drawn around the wrong operation, still comes from a person reading the system and asking "what breaks if this half-commits?" Our rules put that question in writing, but somebody has to ask it of each new operation.
+
+The other human job is keeping the decisions written down. Each of the rules above lives in a decision record with its reasons, and every rule file links back to it. When an agent wants to "simplify" a boundary, the reason the boundary exists is one link away. I wrote about how we use [ADRs and specs with agents](/articles/adrs-and-specs-for-ai-agents/), and this architecture is where they pay off most.
+
+## If you're starting this on your own codebase
+
+1. **Keep the core pure.** Put calculations and rules in plain functions that take data and the current time as inputs. This is the one part of clean architecture I would never give up.
+2. **Make one file per business operation, and make it the only place a transaction opens.** Name it after the operation.
+3. **Drop the ceremony that only served memory.** Interfaces with one implementation, mappers, input and output classes. An agent pays for every hop on every task.
+4. **Organise by domain and put the role in the file name.** Then scope your agent rules by file pattern so they load on their own.
+5. **Give every table and every derived value one owner,** and fail CI when someone reaches around it.
+6. **Migrate with a ratchet.** Count the old pattern, commit the count, let it only go down, and let agents move code as they touch it.
+
+Clean architecture asked us to protect the domain from the database. With agents, I also want to protect the domain from copies of itself. Plain functions, named operations and one owner per thing do both, with a lot less code to read.
+
+## Questions
+
+### Is clean architecture still worth it with AI coding agents?
+
+Its central idea is: keep business rules independent of the database and frameworks, and keep them easy to test. Much of the machinery around it, such as ports, adapters, mappers and use case classes, mainly helped humans who remember where the indirection leads. Agents start every session cold, so each hop costs them context and invites mistakes. Keep the pure core and drop most of the ceremony.
+
+### Why do AI coding agents duplicate code?
+
+An agent only knows the parts of the codebase it searches and reads in the current session. If an existing function has a name it didn't search for, or lives in an unexpected place, the agent writes a new one where the problem appeared. Clear domain packages, role suffixes in file names, a single owner per derived value and CI checks against reaching around that owner all reduce it.
+
+### What is a use case in this architecture?
+
+A use case is one business operation in one file, such as activating a contract or issuing invoices. It loads data, runs checks inside a transaction, calls pure domain functions, writes, and triggers side effects like emails after commit. It's the only place a transaction may open, which makes it the natural place for an agent to look for behaviour.
+
+### How do you migrate a large codebase to a new architecture with agents?
+
+Use a strangler with a ratchet. New code follows the new pattern, and any change that touches old code moves only what it touches. A CI check counts the remaining old call sites against a committed baseline that may only go down. Agents follow these rules reliably, so the migration happens as a side effect of normal feature work.
+
+### Should agents design the architecture?
+
+Agents are good at applying a pattern consistently and at doing the repetitive migration work. Choosing boundaries, deciding what must commit together and deciding who owns which data are still human decisions. Write them down as decision records so agents can read the reasons behind the rules.
